@@ -39,12 +39,21 @@ jobs:
           extra-conf: |
             extra-substituters = https://nix-cache.fossi-foundation.org
             extra-trusted-public-keys = nix-cache.fossi-foundation.org:3+K59iFwXqKsL7BNu6Guy0v+uTlwsxYQxjspXzqLYQs=
-      - name: Install Magic, Ciel, GHR
+      - name: Install Magic, GHR
         run: |
-          nix profile install github:fossi-foundation/nix-eda#{ghr,magic-vlsi} github:fossi-foundation/ciel
-          ciel --version
+          nix profile install github:fossi-foundation/nix-eda#{ghr,magic-vlsi}
           magic --version
           ghr --version
+      - name: Install Ciel
+        run: |
+          # Ciel no longer ships a Nix flake (fossi-foundation/ciel removed its
+          # Nix derivation), so install it from PyPI into a venv and put it on
+          # PATH for the later build/push steps.
+          python3 -m venv "$HOME/ciel-venv"
+          "$HOME/ciel-venv/bin/python" -m pip install --upgrade pip
+          "$HOME/ciel-venv/bin/python" -m pip install ciel
+          echo "$HOME/ciel-venv/bin" >> "$GITHUB_PATH"
+          "$HOME/ciel-venv/bin/ciel" --version
       - name: Set PDK root
         run: |
           mkdir -p root
