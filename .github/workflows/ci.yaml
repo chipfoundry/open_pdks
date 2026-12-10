@@ -11,9 +11,9 @@ jobs:
         os:
           [
             {
-              name: "macOS 14",
+              name: "macOS 15",
               family: "macOS",
-              runner: "macos-14",
+              runner: "macos-15",
               archs: "arm64",
             },
           ]
@@ -39,19 +39,66 @@ jobs:
           extra-conf: |
             extra-substituters = https://nix-cache.fossi-foundation.org
             extra-trusted-public-keys = nix-cache.fossi-foundation.org:3+K59iFwXqKsL7BNu6Guy0v+uTlwsxYQxjspXzqLYQs=
-      - name: Install Magic, Ciel, GHR
+      - name: Install Magic, GHR
         run: |
-          nix profile install github:fossi-foundation/nix-eda#{ghr,magic-vlsi} github:fossi-foundation/ciel
-          ciel --version
+          nix profile install github:fossi-foundation/nix-eda#{ghr,magic-vlsi}
           magic --version
           ghr --version
+      - name: Install Ciel
+        run: |
+          # Ciel no longer ships a Nix flake (fossi-foundation/ciel removed its
+          # Nix derivation), so install it from PyPI into a venv and put it on
+          # PATH for the later build/push steps.
+          python3 -m venv "$HOME/ciel-venv"
+          "$HOME/ciel-venv/bin/python" -m pip install --upgrade pip
+          "$HOME/ciel-venv/bin/python" -m pip install ciel
+          echo "$HOME/ciel-venv/bin" >> "$GITHUB_PATH"
+          "$HOME/ciel-venv/bin/ciel" --version
       - name: Set PDK root
         run: |
           mkdir -p root
           echo "PDK_ROOT=$PWD/root" >> $GITHUB_ENV
       - name: Build with Ciel
         run: |
-          ciel build --include-libraries all --pdk-family ${{ matrix.pdk-family }} --use-repo-at open_pdks=$PWD --jobs $(sysctl -n hw.logicalcpu) --clear-build-artifacts $(git rev-parse HEAD)
+          # ChipFoundry builds the sky130 PDK WITHOUT the OpenRAM SRAM macros
+          # (sky130_sram_macros). These are an optional open_pdks library
+          # (--enable-sram-sky130, disabled by default); the only reason they
+          # ended up in prior releases is that "--include-libraries all" makes
+          # Ciel enable every known library. For sky130 we therefore pass an
+          # explicit library set that omits sky130_sram_macros, which makes Ciel
+          # invoke open_pdks with --disable-sram-sky130 and skip the
+          # libs.ref/sky130_sram_macros and libs.tech SRAM references entirely.
+          # gf180mcu is unaffected and keeps building all libraries.
+          if [ "${{ matrix.pdk-family }}" = "sky130" ]; then
+            INCLUDE_LIBRARIES=(
+              -l sky130_fd_io
+              -l sky130_fd_pr
+              -l sky130_ml_xx_hd
+              -l sky130_fd_sc_hd
+              -l sky130_fd_sc_hdll
+              -l sky130_fd_sc_lp
+              -l sky130_fd_sc_hvl
+              -l sky130_fd_sc_ls
+              -l sky130_fd_sc_ms
+              -l sky130_fd_sc_hs
+              -l sky130_fd_pr_reram
+            )
+          else
+            INCLUDE_LIBRARIES=(--include-libraries all)
+          fi
+          ciel build "${INCLUDE_LIBRARIES[@]}" --pdk-family ${{ matrix.pdk-family }} --use-repo-at open_pdks=$PWD --jobs $(sysctl -n hw.logicalcpu) --clear-build-artifacts $(git rev-parse HEAD)
+      - name: Verify no OpenRAM SRAM macros in sky130 build
+        if: matrix.pdk-family == 'sky130'
+        run: |
+          set -e
+          echo "Checking built PDK under $PDK_ROOT for sky130_sram_macros …"
+          offenders="$(find "$PDK_ROOT" -iname '*sky130_sram_macros*' || true)"
+          if [ -n "$offenders" ]; then
+            echo "ERROR: OpenRAM SRAM macros found in the built sky130 PDK:"
+            echo "$offenders"
+            exit 1
+          fi
+          echo "OK: no sky130_sram_macros present in the built sky130 PDK."
       - name: Push if New Tag
         if: github.ref_type == 'tag'
         run: |
